@@ -4,7 +4,7 @@
 
 Paste images and **animated GIFs** into Windows 11 Notepad with **Ctrl+V**. Drag a picture across a paragraph and watch the text wrap around it on both sides.
 
-**Version 1.5.0** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Plain text
+**Version 1.5.1** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Plain text
 
 ## Install
 
@@ -19,17 +19,20 @@ To update a local copy, edit the existing mod and compile it again. If an open t
 
 ![A sailboat at sunset with rippling water and birds in flight.](assets/sunset.gif)
 
-**[Open the sample GIF](https://raw.githubusercontent.com/victormrreis/notepad-images/main/assets/sunset.gif)** · Copy this link address and paste it into a note to try it.
+**[Open the sample GIF](https://raw.githubusercontent.com/victormrreis/notepad-images/main/assets/sunset.gif)**, right-click the sailboat and choose **Copy image**. Press **Ctrl+V** in Notepad. If prompted to retrieve the animation, choose **Yes**.
 
 | Source | How to insert a GIF |
 | --- | --- |
 | File Explorer | Select one `.gif` file, press **Ctrl+C**, then press **Ctrl+V** in Notepad. |
 | Local file | Press **Ctrl+Alt+G** in the editor and choose a file. |
-| Browser | Right-click the GIF, choose **Copy image address**, paste with **Ctrl+V** and confirm the download. |
+| Browser | Right-click the GIF, choose **Copy image** and paste with **Ctrl+V**. |
+| Direct link | Paste the HTTPS URL of a `.gif` file with **Ctrl+V** and confirm the download. |
 
 Right-click the GIF to pause (**Pausar GIF**), resume (**Continuar GIF**) or replay a finished animation (**Reproduzir GIF novamente**). Pausing is temporary. The usual layout and resize controls work on GIFs too.
 
-Use a direct HTTPS address with a path ending in `.gif`. Query parameters are supported. Page links remain text. Downloads require confirmation and reopening the note uses the local copy. If the site redirects, requires login or copies only a still frame, save the GIF and use **Ctrl+Alt+G**.
+If the browser copies the complete GIF, the animation works offline. If it copies a still frame with the GIF source, the mod shows the domain and asks for confirmation. **Yes** downloads the animation, **No** pastes the still image and **Cancel** leaves the note unchanged. Reopening a note uses the saved local copy.
+
+The mod recognizes HTTPS paths ending in `.gif`, including URLs with query parameters. When you copy a picture, it also recognizes sources with `format=gif` or `fm=gif`. Page links remain text. If the browser supplies just a frame without the source, or the site redirects or requires login, save the GIF and use **Ctrl+Alt+G**.
 
 Each GIF is limited to 32 MiB, 4,096 frames and 10 million pixels per frame.
 

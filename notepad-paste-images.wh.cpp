@@ -2,7 +2,7 @@
 // @id              notepad-paste-images
 // @name            Imagens no Bloco de Notas
 // @description     Cole imagens e GIFs animados, mova e ajuste o texto ao redor.
-// @version         1.5.0
+// @version         1.5.1
 // @author          Codex
 // @include         notepad.exe
 // @architecture    x86-64
@@ -16,8 +16,11 @@
 Use **Win+Shift+S** para recortar a tela e **Ctrl+V** para colar no editor.
 Para animar um GIF, copie o arquivo no Explorador e cole com **Ctrl+V**
 ou pressione **Ctrl+Alt+G** para escolher um arquivo local de até 32 MiB.
-Se o navegador copiar apenas um quadro, salve o GIF e use o arquivo.
-Ao colar um endereço HTTPS direto com extensão .gif, confirme o download.
+No navegador, clique com o botão direito no GIF e escolha **Copiar imagem**.
+Cole com **Ctrl+V**. Se o navegador enviar uma prévia e a origem HTTPS do GIF,
+escolha **Sim** para baixar a animação ou **Não** para colar a prévia.
+Se só houver um quadro sem a origem, salve o GIF e use **Ctrl+Alt+G**.
+Também é possível colar um endereço HTTPS direto com extensão .gif.
 Links de páginas continuam como texto. **Ctrl+Shift+V** cola só o endereço.
 O botão direito permite pausar, continuar ou reiniciar a animação.
 
@@ -91,6 +94,7 @@ std::atomic<bool> stopping{false};
 ULONG_PTR gdiToken;
 UINT pngFormat, startMsg, refreshMsg, stopMsg;
 UINT gifFormats[4]{}, htmlFormat;
+UINT imageUrlW, imageUrlA, mozUrl, mozUrlData, uriList;
 constexpr size_t kGifLimit = 32u*1024*1024;
 constexpr UINT_PTR kGifTimer = 2;
 wstring folder;
@@ -137,6 +141,11 @@ void InitFormats() {
     gifFormats[2]=RegisterClipboardFormatW(L"GIF89a");
     gifFormats[3]=RegisterClipboardFormatW(L"GIF87a");
     htmlFormat=RegisterClipboardFormatW(L"HTML Format");
+    imageUrlW=RegisterClipboardFormatW(L"UniformResourceLocatorW");
+    imageUrlA=RegisterClipboardFormatW(L"UniformResourceLocator");
+    mozUrl=RegisterClipboardFormatW(L"text/x-moz-url");
+    mozUrlData=RegisterClipboardFormatW(L"text/x-moz-url-data");
+    uriList=RegisterClipboardFormatW(L"text/uri-list");
 }
 
 using Bytes=std::vector<BYTE>;
@@ -259,21 +268,169 @@ struct ClipboardLock {
 struct GifInput {
     Bytes bytes;
     wstring path,url;
+    bool picture=false;
 };
 
-bool DirectGifUrl(const wstring& url) {
+bool DirectGifUrl(const wstring& url,bool picture=false) {
     if (url.size()<13 || url.size()>8192 || _wcsnicmp(url.c_str(),L"https://",8) ||
         url.find_first_of(L" \t\r\n\\")!=wstring::npos) return false;
     size_t end=url.find_first_of(L"?#");
     if (end==wstring::npos) end=url.size();
-    return end>=13 && !_wcsnicmp(url.c_str()+end-4,L".gif",4);
+    if (end>=13 && !_wcsnicmp(url.c_str()+end-4,L".gif",4)) return true;
+    // Some image CDNs identify the format only in a query parameter.
+    // A pasted text link alone must still end in .gif.
+    if (!picture || end==url.size() || url[end]!=L'?') return false;
+    wstring_view params(url);
+    params.remove_prefix(end+1);
+    params=params.substr(0,params.find(L'#'));
+    while (!params.empty()) {
+        size_t sep=params.find(L'&');
+        auto item=params.substr(0,sep);
+        for (wstring_view value:{L"format=gif",L"fm=gif",L"format=image%2Fgif"})
+            if (item.size()==value.size() && !_wcsnicmp(item.data(),value.data(),item.size()))
+                return true;
+        if (sep==params.npos) break;
+        params.remove_prefix(sep+1);
+    }
+    return false;
+}
+
+bool HasPicture() {
+    return IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB) ||
+           IsClipboardFormatAvailable(CF_DIBV5) ||
+           (pngFormat && IsClipboardFormatAvailable(pngFormat));
+}
+
+wstring Utf8Address(std::string_view s) {
+    if (s.empty() || s.size()>8192 || s.find('\0')!=s.npos) return {};
+    wstring out(s.size(),0);
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),
+                              out.data(),int(out.size()));
+    out.resize(n);
+    return out;
+}
+
+// A browser may supply a bitmap plus a Windows URL bookmark, without text.
+// Mozilla's URL format appends a title on a separate line.
+wstring ClipboardAddress(UINT format) {
+    if (!format || !IsClipboardFormatAvailable(format)) return {};
+    ClipboardLock data(format);
+    if (!data.p || data.size>32768) return {};
+    wstring address;
+    if (format==imageUrlA || format==uriList) {
+        auto p=reinterpret_cast<const char*>(data.p);
+        address=Utf8Address({p,strnlen(p,data.size)});
+    } else {
+        auto p=reinterpret_cast<const wchar_t*>(data.p);
+        address.assign(p,wcsnlen(p,data.size/sizeof(wchar_t)));
+    }
+    if (format==mozUrl) address=address.substr(0,address.find_first_of(L"\r\n"));
+    if (format==uriList) while (!address.empty() && (address.back()==L'\r' || address.back()==L'\n'))
+        address.pop_back();
+    return address;
+}
+
+// Read one <img> from the CF_HTML fragment. Skip quoted attributes as units
+// so that alt text, data-src and a wrapping hyperlink cannot replace src.
+std::string_view ImageSource(std::string_view html) {
+    using View=std::string_view;
+    constexpr View marker="<!--StartFragment-->",ws=" \t\n\r\f";
+    auto first=html.find(marker);
+    if (first!=html.npos) {
+        html.remove_prefix(first+marker.size());
+        html=html.substr(0,html.find("<!--EndFragment-->"));
+    }
+    View source;
+    bool found=false;
+    auto skip=[&](size_t& pos) {
+        while (pos<html.size() && ws.find(html[pos])!=ws.npos) ++pos;
+    };
+    for (size_t pos=0;(pos=html.find('<',pos))!=html.npos;) {
+        ++pos;
+        if (html.size()-pos<4 || _strnicmp(html.data()+pos,"img",3) ||
+            ws.find(html[pos+3])==ws.npos) continue;
+        if (found) return {};
+        found=true;
+        pos+=3;
+        for (;;) {
+            skip(pos);
+            if (pos>=html.size()) return {};
+            if (html[pos]=='>') { ++pos; break; }
+            if (html[pos]=='/') { ++pos; continue; }
+            auto start=pos;
+            pos=html.find_first_of(" \t\r\n\f=/>",pos);
+            if (pos==html.npos || pos==start) return {};
+            auto attr=html.substr(start,pos-start);
+            skip(pos);
+            if (pos>=html.size() || html[pos]!='=') continue;
+            ++pos;
+            skip(pos);
+            if (pos>=html.size()) return {};
+            char quote=html[pos];
+            bool quoted=quote=='"' || quote=='\'';
+            if (quoted) ++pos;
+            size_t end=quoted ? html.find(quote,pos) : html.find_first_of(" \t\r\n\f>",pos);
+            if (end==html.npos) return {};
+            if (attr.size()==3 && !_strnicmp(attr.data(),"src",3)) {
+                if (!source.empty()) return {};
+                source=html.substr(pos,end-pos);
+            }
+            pos=end+quoted;
+        }
+    }
+    return source;
+}
+
+void ReadImageHtml(GifInput& input,std::string_view html) {
+    auto uri=ImageSource(html);
+    constexpr std::string_view base="data:image/gif;base64,";
+    if (uri.size()>base.size() && !_strnicmp(uri.data(),base.data(),base.size())) {
+        uri.remove_prefix(base.size());
+        DWORD count=0;
+        if (CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
+            nullptr,&count,nullptr,nullptr) && count<=kGifLimit && count>=14) {
+            Bytes decoded(count);
+            if (CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
+                decoded.data(),&count,nullptr,nullptr) && GifHeader(decoded.data(),count)) {
+                decoded.resize(count);
+                input.bytes=std::move(decoded);
+            }
+        }
+        return;
+    }
+    auto address=Utf8Address(uri);
+    if (address.starts_with(L"//")) address.insert(0,L"https:");
+    for (size_t pos=0;(pos=address.find(L'&',pos))!=wstring::npos;++pos) {
+        for (wstring_view token:{L"&amp;",L"&#38;",L"&#x26;"})
+            if (address.size()-pos>=token.size() &&
+                !_wcsnicmp(address.data()+pos,token.data(),token.size())) {
+                address.erase(pos+1,token.size()-1);
+                break;
+            }
+    }
+    if (DirectGifUrl(address,input.picture)) {
+        input.url=std::move(address);
+    } else if (input.picture && (uri.empty() || uri.starts_with("blob:") ||
+                                 uri.starts_with("data:image/png"))) {
+        // A bitmap copied from a standalone GIF can have only a CF_HTML
+        // source header. Never use an article or a link surrounding the image.
+        auto header=html.substr(0,std::min<size_t>(html.find('<'),16384));
+        constexpr std::string_view key="\nSourceURL:";
+        size_t at=header.find(key);
+        if (at!=header.npos) {
+            auto line=header.substr(at+key.size());
+            auto origin=Utf8Address(line.substr(0,line.find_first_of("\r\n")));
+            if (DirectGifUrl(origin)) input.url=std::move(origin);
+        }
+    }
 }
 
 // Only consider a single copied image. Never interpret arbitrary note text,
 // an HTML page URL, or an Explorer shortcut as an image source.
 GifInput ClipboardGif(HWND edit) {
     GifInput input;
-    bool available=IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(htmlFormat) ||
+    input.picture=HasPicture();
+    bool available=input.picture || IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(htmlFormat) ||
                    IsClipboardFormatAvailable(CF_UNICODETEXT);
     for (auto f:gifFormats) if (f && IsClipboardFormatAvailable(f)) available=true;
     if (!available || !OpenClipboard(edit)) return {};
@@ -300,46 +457,31 @@ GifInput ClipboardGif(HWND edit) {
             }
         }
     }
-    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
-        ClipboardLock text(CF_UNICODETEXT);
-        if (text.p && text.size>=2 && text.size<=32768) {
-            auto str=reinterpret_cast<const wchar_t*>(text.p);
-            wstring address(str,wcsnlen(str,text.size/sizeof(wchar_t)));
-            if (DirectGifUrl(address)) input.url=std::move(address);
-        }
+    if (!input.picture && IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        // Keep a copied paragraph that happens to include an image as text.
+        auto text=ClipboardAddress(CF_UNICODETEXT);
+        if (DirectGifUrl(text)) input.url=std::move(text);
+        return input;
     }
     if (htmlFormat && IsClipboardFormatAvailable(htmlFormat)) {
         ClipboardLock data(htmlFormat);
-        if (!data.p || data.size>46u*1024*1024) return input;
-        std::string_view html(reinterpret_cast<const char*>(data.p),data.size);
-        auto img=html.find("<img ");
-        if (img==html.npos || html.find("<img ",img+5)!=html.npos) return input;
-        auto stop=html.find('>',img);
-        auto src=html.find(" src=",img);
-        if (src==html.npos || stop==html.npos || src+6>=stop) return input;
-        char quote=html[src+5];
-        if (quote!='"' && quote!='\'') return input;
-        auto end=html.find(quote,src+6);
-        if (end==html.npos || end>stop) return input;
-        auto uri=html.substr(src+6,end-src-6);
-        constexpr std::string_view base="data:image/gif;base64,";
-        if (uri.starts_with(base)) {
-            uri.remove_prefix(base.size());
-            DWORD count=0;
-            if (!uri.empty() && CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
-                nullptr,&count,nullptr,nullptr) && count<=kGifLimit) {
-                Bytes decoded(count);
-                if (CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
-                    decoded.data(),&count,nullptr,nullptr) && GifHeader(decoded.data(),count))
-                    input.bytes=std::move(decoded);
-            }
-        } else if (uri.size()<8192 && uri.starts_with("https://")) {
-            wstring address(uri.begin(),uri.end());
-            for (size_t pos=0;(pos=address.find(L"&amp;",pos))!=wstring::npos;++pos)
-                address.replace(pos,5,L"&");
-            if (DirectGifUrl(address)) input.url=std::move(address);
+        if (data.p && data.size<=46u*1024*1024) {
+            auto html=reinterpret_cast<const char*>(data.p);
+            ReadImageHtml(input,{html,strnlen(html,data.size)});
+            if (!input.bytes.empty() || !input.url.empty()) return input;
         }
     }
+    if (input.picture) {
+        for (auto format:{imageUrlW,mozUrlData,mozUrl,imageUrlA,uriList}) {
+            auto address=ClipboardAddress(format);
+            if (DirectGifUrl(address,true)) {
+                input.url=std::move(address);
+                return input;
+            }
+        }
+    }
+    auto address=ClipboardAddress(CF_UNICODETEXT);
+    if (DirectGifUrl(address,input.picture)) input.url=std::move(address);
     return input;
 }
 
@@ -562,8 +704,8 @@ struct GifRequest {
     Bytes result;
 };
 
-bool SplitGifUrl(const wstring& url,GifRequest& req) {
-    if (!DirectGifUrl(url)) return false;
+bool SplitGifUrl(const wstring& url,GifRequest& req,bool picture=false) {
+    if (!DirectGifUrl(url,picture)) return false;
     size_t start=url.find(L'/',8);
     if (start==wstring::npos || start<=8 || start>261) return false;
     auto host=url.substr(8,start-8);
@@ -722,27 +864,38 @@ bool Paste(HWND h) {
     }
     if (!input.bytes.empty() && InsertGif(h,input.bytes)) return true;
     GifRequest req;
-    if (!input.url.empty() && SplitGifUrl(input.url,req)) {
+    if (!input.url.empty() && SplitGifUrl(input.url,req,input.picture)) {
         auto editor=GetPropW(h,kProp);
-        auto prompt=L"Baixar o GIF de "+req.host+L" e inserir uma cópia na nota?\n\n"
-                    L"Sim — baixar e salvar em Imagens\\Notepad Images.\n"
-                    L"Não — usar a colagem normal.\nCancelar — não colar.";
+        // Capture the still before a modal dialog or download lets the user
+        // copy something else. Never paste a different image on fallback.
+        auto still=input.picture ? ReadPicture(h) : BitmapPtr{};
+        auto prompt=still
+            ? L"Recuperar a animação de "+req.host+L"?\n\n"
+              L"Sim — baixar e colar o GIF animado.\n"
+              L"Não — colar só a imagem estática.\nCancelar — não colar."
+            : L"Baixar o GIF de "+req.host+L" e inserir uma cópia na nota?\n\n"
+              L"Sim — baixar e salvar em Imagens\\Notepad Images.\n"
+              L"Não — usar a colagem normal.\nCancelar — não colar.";
         int choice=MessageBoxW(h,prompt.c_str(),L"Colar GIF da internet",
                                 MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2);
-        if (stopping || !editor || GetPropW(h,kProp)!=editor) return true;
+        auto active=[&] { return !stopping && editor && GetPropW(h,kProp)==editor; };
+        if (!active()) return true;
         if (choice==IDYES) {
             auto bytes=FetchGif(h,req);
-            if (!req.cancel && !stopping && GetPropW(h,kProp)==editor &&
-                !InsertGif(h,bytes)) GifError(h);
+            if (req.cancel || !active() || InsertGif(h,bytes)) return true;
+            if (!still) GifError(h);
+            else if (MessageBoxW(h,L"Não foi possível recuperar a animação. "
+                     L"Colar a imagem estática que o navegador copiou?",
+                     L"Colar GIF da internet",MB_YESNO|MB_ICONINFORMATION)==IDYES && active())
+                InsertPicture(h,std::move(still));
         } else if (choice==IDNO) {
+            if (still) return InsertPicture(h,std::move(still));
             // The editor's paste guard prevents a second URL prompt.
             SendMessageW(h,WM_PASTE,0,0);
         }
         return true;
     }
-    if (!IsClipboardFormatAvailable(CF_BITMAP) && !IsClipboardFormatAvailable(CF_DIB) &&
-        !IsClipboardFormatAvailable(CF_DIBV5) &&
-        !(pngFormat && IsClipboardFormatAvailable(pngFormat))) return false;
+    if (!HasPicture()) return false;
     return InsertPicture(h,ReadPicture(h));
 }
 

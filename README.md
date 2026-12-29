@@ -4,7 +4,7 @@
 
 Cole imagens e **GIFs animados** com **Ctrl+V** no Bloco de Notas do Windows 11. Arraste a imagem para o meio de um parágrafo e o texto passa pelos dois lados enquanto você move o mouse.
 
-**Versão 1.5.0** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Texto simples
+**Versão 1.5.1** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Texto simples
 
 ## Instalação
 
@@ -19,17 +19,20 @@ Se já tiver uma versão local, edite o mod existente e compile novamente. Se um
 
 ![Um veleiro ao entardecer com ondas e pássaros em movimento.](assets/sunset.gif)
 
-**[Abrir o GIF de exemplo](https://raw.githubusercontent.com/victormrreis/notepad-images/main/assets/sunset.gif)** · Copie o endereço deste link e cole na nota para testar.
+**[Abra o GIF de exemplo](https://raw.githubusercontent.com/victormrreis/notepad-images/main/assets/sunset.gif)**, clique com o botão direito no veleiro e escolha **Copiar imagem**. No Bloco de Notas, pressione **Ctrl+V**. Se aparecer uma pergunta sobre recuperar a animação, escolha **Sim**.
 
 | De onde vem o GIF | Como inserir |
 | --- | --- |
 | Explorador de Arquivos | Selecione um arquivo `.gif`, pressione **Ctrl+C** e depois **Ctrl+V** na nota. |
 | Arquivo salvo no PC | Pressione **Ctrl+Alt+G** no editor e escolha o arquivo. |
-| Navegador | Use **Copiar endereço da imagem** sobre o GIF, cole com **Ctrl+V** e confirme o download. |
+| Navegador | Escolha **Copiar imagem** no próprio GIF e cole com **Ctrl+V**. |
+| Link direto | Cole o endereço HTTPS do arquivo `.gif` com **Ctrl+V** e confirme o download. |
 
 O menu do botão direito permite **pausar**, **continuar** ou **reproduzir novamente** uma animação que chegou ao fim. A pausa é temporária. A imagem mantém os mesmos controles de tamanho e layout das capturas.
 
-O mod aceita links HTTPS diretos com caminho terminado em `.gif`, inclusive com parâmetros depois da extensão. Links de páginas continuam como texto. O mod só baixa a imagem depois da confirmação e usa a cópia local ao reabrir a nota. Se o site redirecionar, exigir login ou copiar só o primeiro quadro, salve o GIF no PC e use **Ctrl+Alt+G**.
+Se o navegador copiar o GIF completo, a animação funciona sem download. Quando ele envia uma imagem estática junto com a origem do GIF, o mod mostra o domínio e pede confirmação. **Sim** baixa a animação, **Não** cola a imagem estática e **Cancelar** deixa a nota como está. Ao reabrir a nota, o mod usa a cópia local.
+
+O mod reconhece endereços HTTPS terminados em `.gif`, inclusive com parâmetros depois da extensão. Ao copiar uma imagem, também reconhece origens com `format=gif` ou `fm=gif`. Links de páginas continuam como texto. Se o navegador enviar só um quadro sem a origem ou o site exigir login ou redirecionar o download, salve o GIF e use **Ctrl+Alt+G**.
 
 Cada GIF pode ter até 32 MiB, 4.096 quadros e 10 milhões de pixels por quadro.
 
