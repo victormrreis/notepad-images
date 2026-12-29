@@ -1,12 +1,12 @@
 // ==WindhawkMod==
 // @id              notepad-paste-images
 // @name            Imagens no Bloco de Notas
-// @description     Cole com Ctrl+V e escolha o layout de cada imagem com o botão direito.
-// @version         1.4.0
+// @description     Cole imagens e GIFs animados, mova e ajuste o texto ao redor.
+// @version         1.5.0
 // @author          Codex
 // @include         notepad.exe
 // @architecture    x86-64
-// @compilerOptions -lcomctl32 -lgdiplus -lgdi32 -lshell32 -lole32 -luuid -lshlwapi -ldwmapi
+// @compilerOptions -lcomctl32 -lgdiplus -lgdi32 -lshell32 -lole32 -luuid -lshlwapi -ldwmapi -lcomdlg32 -lcrypt32 -lwinhttp
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -14,6 +14,13 @@
 # Imagens no Bloco de Notas
 
 Use **Win+Shift+S** para recortar a tela e **Ctrl+V** para colar no editor.
+Para animar um GIF, copie o arquivo no Explorador e cole com **Ctrl+V**
+ou pressione **Ctrl+Alt+G** para escolher um arquivo local de até 32 MiB.
+Se o navegador copiar apenas um quadro, salve o GIF e use o arquivo.
+Ao colar um endereço HTTPS direto com extensão .gif, confirme o download.
+Links de páginas continuam como texto. **Ctrl+Shift+V** cola só o endereço.
+O botão direito permite pausar, continuar ou reiniciar a animação.
+
 Clique com o **botão direito** na imagem ou use o ícone de layout no canto
 superior direito. Com a imagem selecionada, **Shift+F10** também abre o menu.
 
@@ -33,16 +40,16 @@ se encaixa entre os parágrafos. A roda do mouse permite rolar durante o arraste
 Clique na imagem e arraste o quadradinho azul no canto inferior direito.
 A proporção é mantida. Solte para aplicar ou pressione **Esc** para cancelar.
 Salve a nota para lembrar o layout, a posição e o tamanho de cada imagem.
-O PNG original fica intacto.
+O arquivo original fica intacto.
 
 Clique na imagem para selecionar o bloco. Use **Delete** para tirar a
-referência da nota, **Ctrl+Z** para desfazer ou clique duas vezes para abrir o PNG.
+referência da nota, **Ctrl+Z** para desfazer ou clique duas vezes para abrir o arquivo.
 **Ctrl+Shift+V** continua disponível para colar texto simples.
 
-O arquivo de texto guarda o nome do PNG, o tamanho escolhido e a posição.
+O arquivo de texto guarda o nome do PNG ou GIF, o tamanho escolhido e a posição.
 Mantenha esses blocos intactos. Guarde também a pasta **Imagens\Notepad Images**
 ao fazer backup. A pasta Imagens pode estar sincronizada com o OneDrive.
-Desfazer, remover o bloco e desativar o mod preservam os PNGs.
+Desfazer, remover o bloco e desativar o mod preservam os arquivos de imagem.
 Use texto simples. Impressão, outros editores e a visualização Markdown
 podem mostrar apenas as referências.
 */
@@ -54,12 +61,16 @@ podem mostrar apenas as referências.
 #include <shlwapi.h>
 #include <gdiplus.h>
 #include <dwmapi.h>
+#include <commdlg.h>
+#include <wincrypt.h>
+#include <winhttp.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
+#include <thread>
 
 namespace {
 using std::wstring;
@@ -68,7 +79,7 @@ using BitmapPtr = std::unique_ptr<Gdiplus::Bitmap>;
 constexpr wchar_t kProp[] = L"NotepadPasteImages.1." WH_MOD_ID;
 constexpr wchar_t kTileProp[] = L"NotepadPasteImages.Tile." WH_MOD_ID;
 constexpr wchar_t kPrefix[] = L"npimg-";
-constexpr int kNameLen = 6 + 32 + 3 + 4;  // npimg-<32 hex digits>-NN.png
+constexpr int kNameLen = 6 + 32 + 3 + 4;  // npimg-<32 hex digits>-NN.png or .gif
 constexpr int kMaxRows = 18;
 constexpr int kResizeRows = 256;
 constexpr int kMaxWidth = 8192;
@@ -79,6 +90,9 @@ constexpr CLSID kPngEncoder = {0x557cf406,0x1a04,0x11d3,
 std::atomic<bool> stopping{false};
 ULONG_PTR gdiToken;
 UINT pngFormat, startMsg, refreshMsg, stopMsg;
+UINT gifFormats[4]{}, htmlFormat;
+constexpr size_t kGifLimit = 32u*1024*1024;
+constexpr UINT_PTR kGifTimer = 2;
 wstring folder;
 
 bool GoodSize(UINT w, UINT h) {
@@ -90,7 +104,7 @@ bool GoodSize(UINT w, UINT h) {
 // from an arbitrary text file. NN is the number of reserved text rows.
 int Rows(wstring_view name) {
     if (name.size() != kNameLen || !name.starts_with(kPrefix) ||
-        !name.ends_with(L".png") || name[38] != L'-') return 0;
+        (!name.ends_with(L".png") && !name.ends_with(L".gif")) || name[38] != L'-') return 0;
     for (auto c : name.substr(6, 32))
         if (!(c >= L'0' && c <= L'9') && !(c >= L'a' && c <= L'f')) return 0;
     if (name[39] < L'0' || name[39] > L'1' ||
@@ -99,7 +113,7 @@ int Rows(wstring_view name) {
     return (n >= 3 && n <= kMaxRows) ? n : 0;
 }
 
-wstring MakeName(int rows) {
+wstring MakeName(int rows,bool gif=false) {
     GUID guid{};
     if (FAILED(CoCreateGuid(&guid))) return {};
     wchar_t buf[40]{};
@@ -113,7 +127,220 @@ wstring MakeName(int rows) {
     name += L'-';
     name += wchar_t(L'0' + rows / 10);
     name += wchar_t(L'0' + rows % 10);
-    return name + L".png";
+    return name + (gif ? L".gif" : L".png");
+}
+
+void InitFormats() {
+    pngFormat=RegisterClipboardFormatW(L"PNG");
+    gifFormats[0]=RegisterClipboardFormatW(L"GIF");
+    gifFormats[1]=RegisterClipboardFormatW(L"image/gif");
+    gifFormats[2]=RegisterClipboardFormatW(L"GIF89a");
+    gifFormats[3]=RegisterClipboardFormatW(L"GIF87a");
+    htmlFormat=RegisterClipboardFormatW(L"HTML Format");
+}
+
+using Bytes=std::vector<BYTE>;
+struct ReleaseStream { void operator()(IStream* s) const { s->Release(); } };
+struct CloseFile { void operator()(void* f) const { if (f!=INVALID_HANDLE_VALUE) CloseHandle(f); } };
+using LocalFile=std::unique_ptr<void,CloseFile>;
+
+struct Gif {
+    // This stream must outlive the GDI+ image. Frames are decoded on demand.
+    std::unique_ptr<IStream,ReleaseStream> stream;
+    std::vector<UINT> delays;
+    UINT index=0, repeats=0, completed=0;
+    bool infinite=false, paused=false, finished=false;
+    bool animated() const { return delays.size()>1; }
+    bool playing() const { return animated() && !paused && !finished; }
+};
+
+bool GifHeader(const BYTE* p,size_t n) {
+    return n>=14 && n<=kGifLimit && (!memcmp(p,"GIF87a",6) || !memcmp(p,"GIF89a",6));
+}
+
+// Read timing and loop instructions without decompressing the frames.
+// The Windows GIF decoder handles palettes, transparency and frame disposal.
+bool GifMetadata(const Bytes& bytes,Gif& gif) {
+    const auto p=bytes.data();
+    size_t n=bytes.size();
+    if (!GifHeader(p,n)) return false;
+    auto word=[&](size_t i)->UINT {return p[i] | UINT(p[i+1])<<8;};
+    UINT w=word(6),h=word(8);
+    if (!GoodSize(w,h) || uint64_t(w)*h>10000000) return false;
+    auto palette=[](BYTE b)->size_t {return b&128 ? size_t(6)<<(b&7) : 0;};
+    size_t at=13+palette(p[10]);
+    UINT delay=100;
+    while (at<n) {
+        BYTE id=p[at++];
+        if (id==0x3B) return !gif.delays.empty();
+        if (id==0x21) {
+            if (at>=n) return false;
+            BYTE kind=p[at++];
+            if (kind==0xF9 && at+6<=n && p[at]==4) {
+                UINT ms=word(at+2)*10;
+                delay=ms<20 ? 100 : ms;
+            } else if (kind==0xFF && at+16<=n && p[at]==11 &&
+                     (!memcmp(p+at+1,"NETSCAPE2.0",11) || !memcmp(p+at+1,"ANIMEXTS1.0",11)) &&
+                     p[at+12]==3 && p[at+13]==1) {
+                gif.repeats=word(at+14);
+                gif.infinite=gif.repeats==0;
+            }
+        } else if (id==0x2C) {
+            if (at+9>n || !word(at+4) || !word(at+6) || word(at)+word(at+4)>w ||
+                word(at+2)+word(at+6)>h || gif.delays.size()>=4096) return false;
+            at+=9+palette(p[at+8]);
+            if (at>=n) return false;
+            ++at; // LZW minimum code size
+            gif.delays.push_back(delay);
+            delay=100;
+        } else return false;
+        for (;;) {
+            if (at>=n) return false;
+            size_t chunk=p[at++];
+            if (!chunk) break;
+            if (chunk>n-at) return false;
+            at+=chunk;
+        }
+    }
+    return false;
+}
+
+BitmapPtr DecodeGif(const Bytes& bytes,Gif& gif) {
+    if (!GifMetadata(bytes,gif)) return {};
+    gif.stream.reset(SHCreateMemStream(bytes.data(),UINT(bytes.size())));
+    if (!gif.stream) return {};
+    BitmapPtr image(Gdiplus::Bitmap::FromStream(gif.stream.get(),FALSE));
+    if (!image || image->GetLastStatus()!=Gdiplus::Ok ||
+        !GoodSize(image->GetWidth(),image->GetHeight()) ||
+        image->GetFrameCount(&Gdiplus::FrameDimensionTime)!=gif.delays.size()) return {};
+    if (gif.animated() && image->SelectActiveFrame(&Gdiplus::FrameDimensionTime,0)!=Gdiplus::Ok)
+        return {};
+    return image;
+}
+
+Bytes ReadGifFile(const wstring& path) {
+    if (path.size()<7 || path[1]!=L':' || path[2]!=L'\\' ||
+        _wcsicmp(path.c_str()+path.size()-4,L".gif")!=0 || PathIsNetworkPathW(path.c_str()))
+        return {};
+    LocalFile file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                               nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    LARGE_INTEGER size{};
+    if (file.get()==INVALID_HANDLE_VALUE || GetFileType(file.get())!=FILE_TYPE_DISK ||
+        !GetFileSizeEx(file.get(),&size) || size.QuadPart<14 || size.QuadPart>LONGLONG(kGifLimit))
+        return {};
+    Bytes bytes(size_t(size.QuadPart));
+    DWORD got=0;
+    if (!ReadFile(file.get(),bytes.data(),DWORD(bytes.size()),&got,nullptr) || got!=bytes.size())
+        return {};
+    return bytes;
+}
+
+bool WriteGifFile(const wstring& path,const Bytes& bytes) {
+    LocalFile file(CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
+                               FILE_ATTRIBUTE_NORMAL,nullptr));
+    if (file.get()==INVALID_HANDLE_VALUE) return false;
+    DWORD wrote=0;
+    if (WriteFile(file.get(),bytes.data(),DWORD(bytes.size()),&wrote,nullptr) &&
+        wrote==bytes.size()) return true;
+    file.reset();
+    DeleteFileW(path.c_str());
+    return false;
+}
+
+struct ClipboardLock {
+    HGLOBAL h;
+    const BYTE* p;
+    size_t size;
+    explicit ClipboardLock(UINT format):h(GetClipboardData(format)),
+        p(h ? static_cast<const BYTE*>(GlobalLock(h)) : nullptr),size(p ? GlobalSize(h) : 0) {}
+    ~ClipboardLock() { if (p) GlobalUnlock(h); }
+};
+
+struct GifInput {
+    Bytes bytes;
+    wstring path,url;
+};
+
+bool DirectGifUrl(const wstring& url) {
+    if (url.size()<13 || url.size()>8192 || _wcsnicmp(url.c_str(),L"https://",8) ||
+        url.find_first_of(L" \t\r\n\\")!=wstring::npos) return false;
+    size_t end=url.find_first_of(L"?#");
+    if (end==wstring::npos) end=url.size();
+    return end>=13 && !_wcsnicmp(url.c_str()+end-4,L".gif",4);
+}
+
+// Only consider a single copied image. Never interpret arbitrary note text,
+// an HTML page URL, or an Explorer shortcut as an image source.
+GifInput ClipboardGif(HWND edit) {
+    GifInput input;
+    bool available=IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(htmlFormat) ||
+                   IsClipboardFormatAvailable(CF_UNICODETEXT);
+    for (auto f:gifFormats) if (f && IsClipboardFormatAvailable(f)) available=true;
+    if (!available || !OpenClipboard(edit)) return {};
+    struct Close { ~Close(){CloseClipboard();} } close;
+    for (UINT f:gifFormats) if (f && IsClipboardFormatAvailable(f)) {
+        ClipboardLock data(f);
+        if (GifHeader(data.p,data.size)) {
+            input.bytes.assign(data.p,data.p+data.size);
+            return input;
+        }
+    }
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        HDROP drop=static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        if (drop && DragQueryFileW(drop,0xFFFFFFFF,nullptr,0)==1) {
+            UINT len=DragQueryFileW(drop,0,nullptr,0);
+            if (len>=5 && len<32768) {
+                wstring path(len+1,0);
+                if (DragQueryFileW(drop,0,path.data(),len+1)==len &&
+                    !_wcsicmp(path.c_str()+len-4,L".gif")) {
+                    path.resize(len);
+                    input.path=std::move(path);
+                    return input;
+                }
+            }
+        }
+    }
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        ClipboardLock text(CF_UNICODETEXT);
+        if (text.p && text.size>=2 && text.size<=32768) {
+            auto str=reinterpret_cast<const wchar_t*>(text.p);
+            wstring address(str,wcsnlen(str,text.size/sizeof(wchar_t)));
+            if (DirectGifUrl(address)) input.url=std::move(address);
+        }
+    }
+    if (htmlFormat && IsClipboardFormatAvailable(htmlFormat)) {
+        ClipboardLock data(htmlFormat);
+        if (!data.p || data.size>46u*1024*1024) return input;
+        std::string_view html(reinterpret_cast<const char*>(data.p),data.size);
+        auto img=html.find("<img ");
+        if (img==html.npos || html.find("<img ",img+5)!=html.npos) return input;
+        auto stop=html.find('>',img);
+        auto src=html.find(" src=",img);
+        if (src==html.npos || stop==html.npos || src+6>=stop) return input;
+        char quote=html[src+5];
+        if (quote!='"' && quote!='\'') return input;
+        auto end=html.find(quote,src+6);
+        if (end==html.npos || end>stop) return input;
+        auto uri=html.substr(src+6,end-src-6);
+        constexpr std::string_view base="data:image/gif;base64,";
+        if (uri.starts_with(base)) {
+            uri.remove_prefix(base.size());
+            DWORD count=0;
+            if (!uri.empty() && CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
+                nullptr,&count,nullptr,nullptr) && count<=kGifLimit) {
+                Bytes decoded(count);
+                if (CryptStringToBinaryA(uri.data(),DWORD(uri.size()),CRYPT_STRING_BASE64,
+                    decoded.data(),&count,nullptr,nullptr) && GifHeader(decoded.data(),count))
+                    input.bytes=std::move(decoded);
+            }
+        } else if (uri.size()<8192 && uri.starts_with("https://")) {
+            wstring address(uri.begin(),uri.end());
+            for (size_t pos=0;(pos=address.find(L"&amp;",pos))!=wstring::npos;++pos)
+                address.replace(pos,5,L"&");
+            if (DirectGifUrl(address)) input.url=std::move(address);
+        }
+    }
+    return input;
 }
 
 bool InitStorage() {
@@ -123,7 +350,7 @@ bool InitStorage() {
     folder = pictures;
     CoTaskMemFree(pictures);
     folder += L"\\Notepad Images";
-    pngFormat = RegisterClipboardFormatW(L"PNG");
+    InitFormats();
     return true;
 }
 
@@ -327,14 +554,105 @@ std::vector<Block> Blocks(HWND h, LONG from, LONG length) {
     return blocks;
 }
 
-bool Paste(HWND h) {
-    if ((GetWindowLongPtrW(h,GWL_STYLE) & ES_READONLY) ||
-        (!IsClipboardFormatAvailable(CF_BITMAP) &&
-         !IsClipboardFormatAvailable(CF_DIB) &&
-         !IsClipboardFormatAvailable(CF_DIBV5) &&
-         !(pngFormat && IsClipboardFormatAvailable(pngFormat)))) return false;
-    auto image = ReadPicture(h);
-    if (!image) return false;
+struct CloseHttp { void operator()(void* h) const { WinHttpCloseHandle(h); } };
+using HttpHandle=std::unique_ptr<void,CloseHttp>;
+struct GifRequest {
+    wstring host,target;
+    std::atomic<bool> done=false,cancel=false;
+    Bytes result;
+};
+
+bool SplitGifUrl(const wstring& url,GifRequest& req) {
+    if (!DirectGifUrl(url)) return false;
+    size_t start=url.find(L'/',8);
+    if (start==wstring::npos || start<=8 || start>261) return false;
+    auto host=url.substr(8,start-8);
+    if (host.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        !=wstring::npos || host.front()==L'.' || host.back()==L'.' ||
+        host.find(L'.')==wstring::npos || host.find(L"..")!=wstring::npos ||
+        !iswalpha(host[host.find_last_of(L'.')+1])) return false;
+    for (auto& ch:host) ch=wchar_t(towlower(ch));
+    if (host.ends_with(L".localhost") || host.ends_with(L".local") ||
+        host.ends_with(L".internal") || host.ends_with(L".home.arpa")) return false;
+    for (wchar_t ch:url) if (ch<32 || ch==127) return false;
+    req.host=std::move(host);
+    req.target=url.substr(start,url.find(L'#')-start);
+    return true;
+}
+
+// Only an explicitly confirmed paste can perform a GET. Opening a note
+// always uses the saved local copy. No cookies, credentials or redirects.
+Bytes DownloadGif(GifRequest& req) {
+    const auto started=GetTickCount64();
+    HttpHandle session(WinHttpOpen(L"NotepadImages/1.5",WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                   WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+    if (!session || !WinHttpSetTimeouts(session.get(),4000,5000,5000,5000)) return {};
+    HttpHandle server(WinHttpConnect(session.get(),req.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
+    if (!server || req.cancel) return {};
+    const wchar_t* types[]={L"image/gif",nullptr};
+    HttpHandle get(WinHttpOpenRequest(server.get(),L"GET",req.target.c_str(),nullptr,
+                                      WINHTTP_NO_REFERER,types,WINHTTP_FLAG_SECURE));
+    DWORD flags=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION|WINHTTP_DISABLE_REDIRECTS;
+    if (!get || !WinHttpSetOption(get.get(),WINHTTP_OPTION_DISABLE_FEATURE,&flags,sizeof(flags)) ||
+        !WinHttpSendRequest(get.get(),nullptr,0,nullptr,0,0,0) || req.cancel ||
+        !WinHttpReceiveResponse(get.get(),nullptr)) return {};
+    auto header=[&](DWORD id,DWORD& num) {
+        DWORD size=sizeof(num);
+        return WinHttpQueryHeaders(get.get(),id|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&num,&size,nullptr);
+    };
+    DWORD status=0, length=0;
+    if (!header(WINHTTP_QUERY_STATUS_CODE,status) || status!=200 ||
+        (header(WINHTTP_QUERY_CONTENT_LENGTH,length) && length>kGifLimit)) return {};
+    Bytes bytes;
+    if (length) bytes.reserve(length);
+    BYTE buffer[16384];
+    while (!req.cancel && !stopping && GetTickCount64()-started<20000) {
+        DWORD read=0;
+        if (!WinHttpReadData(get.get(),buffer,sizeof(buffer),&read) ||
+            bytes.size()+read>kGifLimit) break;
+        if (!read) {
+            if ((!length || length==bytes.size()) && GifHeader(bytes.data(),bytes.size())) return bytes;
+            break;
+        }
+        bytes.insert(bytes.end(),buffer,buffer+read);
+        if (bytes.size()>=14 && !GifHeader(bytes.data(),bytes.size())) break;
+    }
+    return {};
+}
+
+HRESULT CALLBACK GifProgress(HWND window,UINT msg,WPARAM,LPARAM,LONG_PTR context) {
+    auto& req=*reinterpret_cast<GifRequest*>(context);
+    if (msg==TDN_CREATED) SendMessageW(window,TDM_SET_PROGRESS_BAR_MARQUEE,TRUE,32);
+    if (msg==TDN_TIMER && (req.done || stopping)) SendMessageW(window,TDM_CLICK_BUTTON,IDCANCEL,0);
+    if (msg==TDN_BUTTON_CLICKED && !req.done) req.cancel=true;
+    return S_OK;
+}
+
+Bytes FetchGif(HWND h,GifRequest& req) {
+    auto dialog=reinterpret_cast<decltype(&TaskDialogIndirect)>(
+        GetProcAddress(GetModuleHandleW(L"comctl32.dll"),"TaskDialogIndirect"));
+    if (!dialog) return DownloadGif(req);
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize=sizeof(cfg);
+    cfg.hwndParent=GetAncestor(h,GA_ROOT);
+    cfg.pszWindowTitle=L"Imagens no Bloco de Notas";
+    cfg.pszMainInstruction=L"Baixando o GIF…";
+    cfg.pszContent=req.host.c_str();
+    cfg.dwFlags=TDF_CALLBACK_TIMER|TDF_SHOW_MARQUEE_PROGRESS_BAR|TDF_ALLOW_DIALOG_CANCELLATION;
+    cfg.dwCommonButtons=TDCBF_CANCEL_BUTTON;
+    cfg.pfCallback=GifProgress;
+    cfg.lpCallbackData=LONG_PTR(&req);
+    std::thread worker([&] {
+        try { req.result=DownloadGif(req); } catch (...) {}
+        req.done=true;
+    });
+    if (!req.done) dialog(&cfg,nullptr,nullptr,nullptr);
+    worker.join();
+    return std::move(req.result);
+}
+
+bool InsertPicture(HWND h,BitmapPtr image,const Bytes* gif=nullptr) {
+    if (!image || !IsWindow(h) || (GetWindowLongPtrW(h,GWL_STYLE)&ES_READONLY)) return false;
     UINT dpi = GetDpiForWindow(h);
     RECT client{};
     GetClientRect(h,&client);
@@ -342,13 +660,13 @@ bool Paste(HWND h) {
     const double scale = std::min(1.,double(width)/image->GetWidth());
     const int line = std::max(12,MulDiv(21,dpi,96));
     int rows = std::clamp(int((image->GetHeight()*scale+line+12)/line),3,kMaxRows);
-    auto name = MakeName(rows);
+    auto name = MakeName(rows,gif!=nullptr);
     if (!Rows(name)) return false;
     const auto path = folder + L"\\" + name;
     if ((!CreateDirectoryW(folder.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) ||
         GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES ||
-        image->Save(path.c_str(), &kPngEncoder, nullptr) != Gdiplus::Ok) {
-        MessageBoxW(h,L"Não foi possível salvar o PNG em Imagens\\Notepad Images.",
+        (gif ? !WriteGifFile(path,*gif) : image->Save(path.c_str(), &kPngEncoder, nullptr) != Gdiplus::Ok)) {
+        MessageBoxW(h,L"Não foi possível salvar a imagem em Imagens\\Notepad Images.",
                     L"Imagens no Bloco de Notas",MB_OK|MB_ICONWARNING);
         return true;
     }
@@ -367,14 +685,76 @@ bool Paste(HWND h) {
     return true;
 }
 
-// Keep only a bounded preview. Never hold a lock on the original PNG.
-BitmapPtr Preview(const wstring& name) {
+bool InsertGif(HWND h,const Bytes& bytes) {
+    Gif gif;
+    auto image=DecodeGif(bytes,gif);
+    if (!image) return false;
+    return InsertPicture(h,std::move(image),&bytes);
+}
+
+void GifError(HWND h) {
+    MessageBoxW(h,L"Não foi possível abrir o GIF. Use um arquivo GIF local válido de até 32 MiB "
+                  L"com Ctrl+Alt+G. Para colar um link como texto, use Ctrl+Shift+V.",
+                  L"Imagens no Bloco de Notas",MB_OK|MB_ICONINFORMATION);
+}
+
+void ChooseGif(HWND h) {
+    std::vector<wchar_t> path(32768);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize=sizeof(ofn);
+    ofn.hwndOwner=GetAncestor(h,GA_ROOT);
+    ofn.lpstrTitle=L"Inserir GIF na nota";
+    ofn.lpstrFilter=L"Imagens GIF (*.gif)\0*.gif\0";
+    ofn.lpstrFile=path.data();
+    ofn.nMaxFile=DWORD(path.size());
+    ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
+    auto editor=GetPropW(h,kProp);
+    if (GetOpenFileNameW(&ofn) && !stopping && editor && GetPropW(h,kProp)==editor &&
+        !InsertGif(h,ReadGifFile(path.data()))) GifError(h);
+}
+
+bool Paste(HWND h) {
+    if (GetWindowLongPtrW(h,GWL_STYLE)&ES_READONLY) return false;
+    auto input=ClipboardGif(h);
+    if (!input.path.empty()) {
+        if (!InsertGif(h,ReadGifFile(input.path))) GifError(h);
+        return true;
+    }
+    if (!input.bytes.empty() && InsertGif(h,input.bytes)) return true;
+    GifRequest req;
+    if (!input.url.empty() && SplitGifUrl(input.url,req)) {
+        auto editor=GetPropW(h,kProp);
+        auto prompt=L"Baixar o GIF de "+req.host+L" e inserir uma cópia na nota?\n\n"
+                    L"Sim — baixar e salvar em Imagens\\Notepad Images.\n"
+                    L"Não — usar a colagem normal.\nCancelar — não colar.";
+        int choice=MessageBoxW(h,prompt.c_str(),L"Colar GIF da internet",
+                                MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2);
+        if (stopping || !editor || GetPropW(h,kProp)!=editor) return true;
+        if (choice==IDYES) {
+            auto bytes=FetchGif(h,req);
+            if (!req.cancel && !stopping && GetPropW(h,kProp)==editor &&
+                !InsertGif(h,bytes)) GifError(h);
+        } else if (choice==IDNO) {
+            // The editor's paste guard prevents a second URL prompt.
+            SendMessageW(h,WM_PASTE,0,0);
+        }
+        return true;
+    }
+    if (!IsClipboardFormatAvailable(CF_BITMAP) && !IsClipboardFormatAvailable(CF_DIB) &&
+        !IsClipboardFormatAvailable(CF_DIBV5) &&
+        !(pngFormat && IsClipboardFormatAvailable(pngFormat))) return false;
+    return InsertPicture(h,ReadPicture(h));
+}
+
+// Never hold a lock on the original file while a note is open.
+BitmapPtr Preview(const wstring& name,Gif& gif) {
     if (!Rows(name)) return {};
     wstring path = folder + L"\\" + name;
     DWORD attrs = GetFileAttributesW(path.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES ||
         attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY |
                  FILE_ATTRIBUTE_OFFLINE)) return {};
+    if (name.ends_with(L".gif")) return DecodeGif(ReadGifFile(path),gif);
     Gdiplus::Bitmap src(path.c_str());
     if (src.GetLastStatus() != Gdiplus::Ok) return {};
     auto w = src.GetWidth(), h = src.GetHeight();
@@ -524,6 +904,7 @@ struct Tile {
     Surface imageLayer, coverLayer;
     Block block{};
     RECT rect{}, coverRect{};
+    Gif gif;
     BitmapPtr picture;
     std::unique_ptr<Flow> flow;
     int slotHeight=0;
@@ -626,13 +1007,17 @@ void DrawButton(Tile& t,Gdiplus::Graphics& g) {
 
 void DrawFlow(Tile&,HDC);
 
-void DrawTile(Tile& t, HDC dc) {
+void DrawTile(Tile& t, HDC dc,bool frameOnly=false) {
     Gdiplus::Graphics g(dc);
-    g.Clear(t.dark ? Gdiplus::Color(255,39,39,39) : Gdiplus::Color(255,255,255,255));
     const auto box = Geometry(t);
     const int x = box.image.left, y = box.image.top;
     const int dx = box.image.right-x, dy = box.image.bottom-y;
-    g.SetInterpolationMode((t.dragging || (t.moving && t.block.wrap==Wrap::Square)) ? Gdiplus::InterpolationModeBilinear
+    auto background=t.dark ? Gdiplus::Color(255,39,39,39) : Gdiplus::Color(255,255,255,255);
+    if (frameOnly) {
+        Gdiplus::SolidBrush brush(background);
+        g.FillRectangle(&brush,x,y,dx,dy);
+    } else g.Clear(background);
+    g.SetInterpolationMode((t.gif.animated() || t.dragging || (t.moving && t.block.wrap==Wrap::Square)) ? Gdiplus::InterpolationModeBilinear
                                      : Gdiplus::InterpolationModeHighQualityBicubic);
     g.DrawImage(t.picture.get(),x,y,dx,dy);
     if (t.selected || t.hover || t.dragging || t.moving) {
@@ -647,7 +1032,7 @@ void DrawTile(Tile& t, HDC dc) {
         g.DrawRectangle(&border,INT(r.left),INT(r.top),INT(r.right-r.left-1),INT(r.bottom-r.top-1));
         if (!t.dragging && !t.moving) DrawButton(t,g);
     }
-    if (t.flow && ((!t.moving && !t.dragging) || t.block.wrap==Wrap::Square)) {
+    if (!frameOnly && t.flow && ((!t.moving && !t.dragging) || t.block.wrap==Wrap::Square)) {
         g.Flush(Gdiplus::FlushIntentionSync);
         DrawFlow(t,dc);
     }
@@ -670,13 +1055,65 @@ void Paint(Tile& t, HDC dc) {
     if (mem) DeleteDC(mem);
 }
 
-void Present(Tile& t, const RECT& bounds, bool repaint = true) {
-    t.imageLayer.show(t.hwnd,bounds,repaint,false,t.dragging || t.moving,
-        [&](HDC dc,SIZE) { DrawTile(t,dc); });
+void Present(Tile& t, const RECT& bounds, bool repaint = true,bool frameOnly=false) {
+    bool cached=frameOnly && t.imageLayer.buffer.dc && EqualRect(&bounds,&t.imageLayer.bounds);
+    t.imageLayer.show(t.hwnd,bounds,repaint,false,t.dragging || t.moving || t.gif.playing(),
+        [&](HDC dc,SIZE) { DrawTile(t,dc,cached); });
 }
 
 void RepaintTile(Tile& t) {
     if (!t.moving && !t.dragging) Present(t,t.rect);
+}
+
+void ScheduleGif(Tile& t,UINT delay=0) {
+    if (!t.hwnd || !t.gif.playing() || stopping) return;
+    SetTimer(t.hwnd,kGifTimer,delay ? delay : t.gif.delays[t.gif.index],nullptr);
+}
+
+void GifTick(Tile& t) {
+    KillTimer(t.hwnd,kGifTimer);
+    auto& gif=t.gif;
+    if (stopping || !gif.playing() || !t.picture) return;
+    RECT viewport{},visible{},image=Geometry(t).image;
+    OffsetRect(&image,t.rect.left,t.rect.top);
+    GetClientRect(GetParent(t.hwnd),&viewport);
+    if (t.pressed || t.dragging || t.place || t.pickingText || !IsWindowVisible(t.hwnd) ||
+        IsIconic(GetAncestor(t.hwnd,GA_ROOT)) || !IntersectRect(&visible,&image,&viewport)) {
+        ScheduleGif(t,t.pressed || t.dragging ? 65 : 250);
+        return;
+    }
+    UINT next=gif.index+1;
+    if (next>=gif.delays.size()) {
+        if (!gif.infinite && gif.completed>=gif.repeats) {
+            gif.finished=true;
+            t.imageLayer.buffer.reset();
+            return;
+        }
+        if (!gif.infinite) ++gif.completed;
+        next=0;
+    }
+    if (t.picture->SelectActiveFrame(&Gdiplus::FrameDimensionTime,next)!=Gdiplus::Ok) {
+        gif.finished=true;
+        t.imageLayer.buffer.reset();
+        return;
+    }
+    gif.index=next;
+    ScheduleGif(t);
+    Present(t,t.rect,true,true);
+}
+
+void ToggleGif(Tile& t) {
+    auto& gif=t.gif;
+    if (!gif.animated()) return;
+    KillTimer(t.hwnd,kGifTimer);
+    if (gif.finished) {
+        if (t.picture->SelectActiveFrame(&Gdiplus::FrameDimensionTime,0)!=Gdiplus::Ok) return;
+        gif.index=gif.completed=0;
+        gif.finished=gif.paused=false;
+        RepaintTile(t);
+    } else gif.paused=!gif.paused;
+    if (gif.paused) t.imageLayer.buffer.reset();
+    else ScheduleGif(t);
 }
 
 int LineHeight(HWND h, const Block& b) {
@@ -1215,7 +1652,7 @@ bool ReplaceBlock(HWND edit, const Block& old, const Block& next, bool select=tr
     return true;
 }
 
-enum LayoutId : UINT { AboveLeft=101,AboveCenter,AboveRight,AlongRight,AlongLeft,Front,Around };
+enum LayoutId : UINT { AboveLeft=101,AboveCenter,AboveRight,AlongRight,AlongLeft,Front,Around,Playback };
 UINT CurrentLayout(const Block& b) {
     if (b.floating) return Front;
     if (b.wrap==Wrap::Square) return Around;
@@ -1305,6 +1742,11 @@ void ShowLayout(Tile& t,POINT screen) {
         (GetWindowLongPtrW(edit,GWL_STYLE)&ES_READONLY)) return;
     HMENU menu=BuildMenu(t.block);
     if (!menu) return;
+    if (t.gif.animated()) {
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_STRING,Playback,t.gif.finished ? L"Reproduzir GIF novamente" :
+                    t.gif.paused ? L"Continuar GIF" : L"Pausar GIF");
+    }
     Block before=t.block;
     Tile* id=&t;
     SetFocus(edit);
@@ -1317,8 +1759,10 @@ void ShowLayout(Tile& t,POINT screen) {
     if (!command || stopping || live!=id ||
         GetParent(win)!=edit) return;
     auto& current=*live;
-    if (current.block.first==before.first && Marker(current.block)==Marker(before))
-        ApplyLayout(current,command);
+    if (current.block.first==before.first && Marker(current.block)==Marker(before)) {
+        if (command==Playback) ToggleGif(current);
+        else ApplyLayout(current,command);
+    }
 }
 
 void ShowLayoutAtButton(Tile& t) {
@@ -1706,6 +2150,10 @@ LRESULT CALLBACK TileProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (tile.dragging) FinishResize(tile,false);
             return 0;
         case WM_TIMER:
+            if (wp==kGifTimer) {
+                GifTick(tile);
+                return 0;
+            }
             if (wp == 1 && tile.moving) {
                 auto edit = GetParent(hwnd);
                 auto r = WorkArea(edit);
@@ -1755,6 +2203,7 @@ LRESULT CALLBACK TileProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             return 0;
         }
         case WM_NCDESTROY:
+            KillTimer(hwnd,kGifTimer);
             RemovePropW(hwnd,kTileProp);
             tile.dragging = tile.moving = tile.pressed = false;
             tile.hwnd = nullptr;
@@ -1901,7 +2350,7 @@ void Refresh(HWND h, Editor& editor) {
             if (prev && prev->block.name==b.name) { t=std::move(prev); break; }
         if (!t) {
             t = std::make_unique<Tile>();
-            t->picture = Preview(b.name);
+            t->picture = Preview(b.name,t->gif);
         }
         bool modeChanged = t->block.floating != b.floating || t->block.wrap != b.wrap ||
                            t->block.width!=b.width;
@@ -1916,6 +2365,7 @@ void Refresh(HWND h, Editor& editor) {
             t->hwnd = t->imageLayer.create(h,L"Imagem da nota");
             if (!t->hwnd || !SetWindowSubclass(t->hwnd,TileProc,1,DWORD_PTR(t.get()))) continue;
             if (!SetPropW(t->hwnd,kTileProp,t.get())) continue;
+            ScheduleGif(*t);
         }
         bool selected = sel.cpMin <= b.first && sel.cpMax >= b.after;
         bool changed = t->selected != selected || t->dark != bool(dark) || modeChanged ||
@@ -2020,6 +2470,16 @@ LRESULT CALLBACK EditorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, DWORD_PTR) {
         return 0;
     }
     if (!e) return DefSubclassProc(h,msg,wp,lp);
+    if ((msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) && wp=='G' &&
+        GetKeyState(VK_CONTROL)<0 && GetKeyState(VK_MENU)<0 && GetKeyState(VK_SHIFT)>=0 &&
+        !(GetWindowLongPtrW(h,GWL_STYLE)&ES_READONLY)) {
+        if (!(lp&(1L<<30)) && !e->pasting) {
+            e->pasting=true;
+            try { ChooseGif(h); } catch (...) {}
+            if (GetPropW(h,kProp)==e) { e->pasting=false; e->dirty=true; Queue(h,*e); }
+        }
+        return 0;
+    }
     if (msg==WM_KEYDOWN && (wp==VK_APPS ||
         (wp==VK_F10 && GetKeyState(VK_SHIFT)<0))) {
         auto sel=Selection(h);

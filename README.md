@@ -2,9 +2,9 @@
 
 **Português** · [English](README.en.md) · [Código do mod](notepad-paste-images.wh.cpp)
 
-Cole uma captura de tela com **Ctrl+V** no Bloco de Notas do Windows 11. Arraste a imagem para o meio de um parágrafo e o texto passa pelos dois lados enquanto você move o mouse.
+Cole imagens e **GIFs animados** com **Ctrl+V** no Bloco de Notas do Windows 11. Arraste a imagem para o meio de um parágrafo e o texto passa pelos dois lados enquanto você move o mouse.
 
-**Versão 1.4.0** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Texto simples
+**Versão 1.5.0** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Texto simples
 
 ## Instalação
 
@@ -14,6 +14,24 @@ Cole uma captura de tela com **Ctrl+V** no Bloco de Notas do Windows 11. Arraste
 4. Clique em **Compile Mod** e depois em **Exit Editing Mode**. Confira se **Imagens no Bloco de Notas** está ativado.
 
 Se já tiver uma versão local, edite o mod existente e compile novamente. Se uma aba aberta não mostrar a imagem, salve o trabalho e reabra o Bloco de Notas com o Windhawk em execução.
+
+## GIFs animados
+
+![Um veleiro ao entardecer com ondas e pássaros em movimento.](assets/sunset.gif)
+
+**[Abrir o GIF de exemplo](https://raw.githubusercontent.com/victormrreis/notepad-images/main/assets/sunset.gif)** · Copie o endereço deste link e cole na nota para testar.
+
+| De onde vem o GIF | Como inserir |
+| --- | --- |
+| Explorador de Arquivos | Selecione um arquivo `.gif`, pressione **Ctrl+C** e depois **Ctrl+V** na nota. |
+| Arquivo salvo no PC | Pressione **Ctrl+Alt+G** no editor e escolha o arquivo. |
+| Navegador | Use **Copiar endereço da imagem** sobre o GIF, cole com **Ctrl+V** e confirme o download. |
+
+O menu do botão direito permite **pausar**, **continuar** ou **reproduzir novamente** uma animação que chegou ao fim. A pausa é temporária. A imagem mantém os mesmos controles de tamanho e layout das capturas.
+
+O mod aceita links HTTPS diretos com caminho terminado em `.gif`, inclusive com parâmetros depois da extensão. Links de páginas continuam como texto. O mod só baixa a imagem depois da confirmação e usa a cópia local ao reabrir a nota. Se o site redirecionar, exigir login ou copiar só o primeiro quadro, salve o GIF no PC e use **Ctrl+Alt+G**.
+
+Cada GIF pode ter até 32 MiB, 4.096 quadros e 10 milhões de pixels por quadro.
 
 ## Experimente o contorno
 
@@ -33,7 +51,7 @@ O menu também abre pelo ícone no canto superior direito da imagem ou com **Shi
 
 | Ação | Comando |
 | --- | --- |
-| Abrir o PNG original | Clique duas vezes na imagem |
+| Abrir o PNG ou GIF salvo | Clique duas vezes na imagem |
 | Cancelar um movimento ou ajuste de tamanho | **Esc** |
 | Retirar uma imagem da nota | Selecione a imagem e pressione **Delete** |
 | Desfazer | **Ctrl+Z** |
@@ -41,9 +59,9 @@ O menu também abre pelo ícone no canto superior direito da imagem ou com **Shi
 
 ## Onde ficam as imagens?
 
-**Guarde a nota e os PNGs juntos no backup.** O arquivo `.txt` contém uma referência, o tamanho e o layout. Os pixels ficam em arquivos PNG na pasta **Imagens → Notepad Images** do Windows. Se a pasta Imagens estiver sincronizada com o OneDrive, as capturas também poderão ser sincronizadas.
+**Guarde a nota e os arquivos de imagem juntos no backup.** O arquivo `.txt` contém uma referência, o tamanho e o layout. Os PNGs e GIFs ficam na pasta **Imagens → Notepad Images** do Windows. Se a pasta Imagens estiver sincronizada com o OneDrive, as imagens também poderão ser sincronizadas.
 
-Para abrir a nota em outro PC, copie os PNGs para a pasta correspondente e ative o mod no outro computador. Apagar a referência da nota ou desativar o mod mantém o PNG no disco.
+Para abrir a nota em outro PC, copie os PNGs e GIFs para a pasta correspondente e ative o mod no outro computador. Apagar a referência da nota ou desativar o mod mantém os arquivos no disco.
 
 ## Limites da prévia
 
