@@ -1,4 +1,4 @@
-![Notepad Images para Windhawk e Windows 11. Um gato em retícula atravessa a página do Bloco de Notas para pegar o cursor.](assets/cover.png)
+![Notepad Images para Windhawk no Windows 11. O atalho Ctrl+V cola uma imagem de uma onda no Bloco de Notas. O texto contorna a imagem e o cursor aponta para a alça de redimensionamento.](assets/cover.png)
 
 **Português** · [English](README.en.md) · [Código do mod](notepad-paste-images.wh.cpp)
 

@@ -1,4 +1,4 @@
-![Notepad Images for Windhawk and Windows 11. A halftone cat tears through a Notepad page to catch the cursor.](assets/cover.png)
+![Notepad Images for Windhawk on Windows 11. Ctrl+V pastes a wave illustration into Notepad. Text wraps around the picture and the pointer rests on its resize handle.](assets/cover.png)
 
 [Português](README.md) · **English** · [Mod source](notepad-paste-images.wh.cpp)
 
