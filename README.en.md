@@ -1,10 +1,16 @@
+# Images and animated GIFs in Windows 11 Notepad
+
 ![Notepad Images for Windhawk on Windows 11. Ctrl+V pastes a wave illustration into Notepad. Text wraps around the picture and the pointer rests on its resize handle.](assets/notepad-images-wave.png)
 
 [Português](README.md) · **English** · [Mod source](notepad-paste-images.wh.cpp)
 
-Paste images and **animated GIFs** into Windows 11 Notepad with **Ctrl+V**. Drag a picture across a paragraph and watch the text wrap around it on both sides.
+Writing down the steps to reproduce a bug? Paste a screenshot right next to the step it illustrates. This Windhawk mod lets you move and resize the image, wrap text around it and paste **animated GIFs** with **Ctrl+V**.
 
 **Version 1.5.1** · Windows 11 x64 · [Windhawk](https://windhawk.net/) · Plain text
+
+[Install](#install) · [Try a GIF](#animated-gifs) · [Wrap text](#try-text-wrapping) · [Back up a note](#storage-and-limitations)
+
+> **Taking a note to another PC?** Copy the images from **Pictures → Notepad Images** along with the `.txt` file. The text file stores references. The other PC needs the mod to display the images.
 
 ## Install
 
@@ -14,6 +20,8 @@ Paste images and **animated GIFs** into Windows 11 Notepad with **Ctrl+V**. Drag
 4. Click **Compile Mod**, then **Exit Editing Mode**. Make sure **Imagens no Bloco de Notas** is enabled.
 
 To update a local copy, edit the existing mod and compile it again. If an open tab does not show the preview, save your work and reopen Notepad while Windhawk is running.
+
+**First test.** Open a plain text note, capture part of the screen with **Win+Shift+S** and paste with **Ctrl+V**. The image initially sits between two blocks of text.
 
 ## Animated GIFs
 
